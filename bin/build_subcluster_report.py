@@ -18,12 +18,39 @@ def build_report(args):
 	output.append(quality_control())
 	output.append(pca())
 	output.append(dimensionality_reduction())
-	output.append(clustering())
+	output.append(clustering(args.featured_genes))
+	output.append(find_markers())
 	output.append(session_info())
 	write_output(output)
 	run_markdown()
 
 def print_header(args):
+
+	if args.rerun_normalization:
+		rerun_normalization = 'TRUE'
+		rerun_variable_features = 'TRUE'
+		rerun_scale_data = 'TRUE'
+	else:
+		rerun_normalization = 'FALSE'
+		if args.rerun_variable_features:
+			rerun_variable_features = 'TRUE'
+			rerun_scale_data = 'TRUE'
+		else:
+			rerun_variable_features = 'FALSE'
+			if args.rerun_scale_data:
+				rerun_scale_data = 'TRUE'
+			else:
+				rerun_scale_data = 'FALSE'
+
+	if not args.featured_genes is None:
+		featured_genes = '\n  featured_genes: [%s]' % (', '.join(args.featured_genes))
+	else:
+		featured_genes = ''
+
+	if args.only_positive_deg:
+		only_positive_deg = 'TRUE'
+	else:
+		only_positive_deg = 'FALSE'	
 
 	return(dedent(
 	'''
@@ -35,13 +62,14 @@ def print_header(args):
 	    code_folding: hide
 	params:
 	  input_rds: "{}"
-	  batch_value: "{}"
-	  column_name: "{}"
-	  group_name: "{}"
+	  rerun_normalization: {}
+	  rerun_variable_features: {}
+	  rerun_scale_data: {}
 	  norm_method: "{}"
 	  npcs: {}
+	  only_positive_deg: {}{}
 	---
-	''').format(args.input_rds, args.batch_value, args.column_name, args.filter_value, args.norm_method, args.num_pc).strip())
+	''').format(args.input_rds, rerun_normalization, rerun_variable_features, rerun_scale_data, args.norm_method, args.num_pc, only_positive_deg, featured_genes).strip())
 
 def print_libraries():
 	
@@ -53,97 +81,66 @@ def print_libraries():
 	  library(dplyr)
 	  library(harmony)
 	  library(clustree)
+	  library(knitr)
 	})
 	```'''))
 
 def load_data():
 	
+	filters = []
+	for i, column in enumerate(args.column_names):
+		filters.append('%s %%in%% c(%s)' % (column, ','.join("'%s'" % (i) for i in args.filter_values[i].split(','))))
+
+	final_filter = ' & '.join(filters)
+
 	return(dedent(
 	'''
-	```{r load_data, warning=FALSE}
+	```{{r load_data, warning=FALSE}}
 	Data = readRDS(params$input_rds)
-	selected_cells=rownames(Data@meta.data[Data@meta.data[,params$column_name]==params$group_name,])
+	selected_cells = rownames(Data@meta.data %>% filter({}))
 	Data=subset(Data,cells=selected_cells)
 	metadata_reduced = Data@meta.data %>% select(-starts_with("RNA_snn_res"), -seurat_clusters)
 	Data@meta.data = metadata_reduced
-	```'''))
+	```''')).format(final_filter)
 
 def process_data():
-	
+
 	return(dedent(
 	'''
 	```{r process_data, error=FALSE,warning=FALSE,message=FALSE,echo=FALSE}
 	DefaultAssay(Data)="RNA"
 	
-	if (length(unique(Data[[params$batch_value]]))==1) {
-	
-	  if (params$norm_method=="SCT") {
+	if (params$rerun_normalization) {
+	  
+	  if (params$norm_method == 'SCT') {
 	    Data=SCTransform(Data)
 	  } else {
 	    Data=NormalizeData(Data,normalization.method=params$norm_method)
+	  }
+	}
+	    
+	if (params$rerun_normalization | params$rerun_variable_features) {
+	  if (!(params$rerun_normalization & params$norm_method == 'SCT')) {
 	    Data=FindVariableFeatures(Data)
+	  }
+	}
+	 
+	if (params$rerun_normalization | params$rerun_variable_features | params$rerun_scale_data) {
+	  if (!(params$rerun_normalization & params$norm_method == 'SCT')) {
 	    Data=ScaleData(Data)
 	  }
-	  
-	  Data=RunPCA(Data,npcs=100)
-	
-	  ElbowpotData=data.frame(stdev=Data@reductions[["pca"]]@stdev,PCs=seq(1,length(Data@reductions[["pca"]]@stdev)))
-	  
-	  pc.changes=diff(diff(smooth(Data@reductions[["pca"]]@stdev)))
-	  pc.changes=abs(pc.changes)
-	  pc.changes=which(pc.changes>=mean(pc.changes))
-	  
-	  Data=RunTSNE(Data,dims = 1:(max(pc.changes)+2), reduction = "pca")
-	  Data=RunUMAP(Data,dims = 1:(max(pc.changes)+2), reduction = "pca")
-	  
-	  Data=FindNeighbors(Data,dims = 1:(max(pc.changes)+2), reduction ="pca")
-	  
-	} else {
-	  Data=SplitObject(Data,split.by = params$batch_value)
-	  Data.fixed=list()
-	  for (i in 1:length(names(Data))) {
-	    temp=Data[[names(Data)[i]]]
-	    DefaultAssay(temp)="RNA"
-	    if (params$norm_method=="SCT") {
-	      temp=SCTransform(temp)
-	    } else {
-	      temp=NormalizeData(temp,normalization.method=params$norm_method)
-	      temp=FindVariableFeatures(temp)
-	    }
-	    Data.fixed[[i]]=temp
-	  }
-	  rm(temp)
-	
-	  Data.varfea=SelectIntegrationFeatures(Data.fixed)
-	
-	  Data <- merge(Data[[1]],Data[-1])
-	 
-	  if (params$norm_method=="SCT") {
-	    DefaultAssay(Data)=	"SCT"
-	  }
-	  
-	  VariableFeatures(Data) = Data.varfea
-	   
-	  if ("percent.mt"%in%colnames(Data@meta.data)) {
-	    Data <- ScaleData(Data,vars.to.regress="percent.mt")
-	  } else {
-	    Data <- ScaleData(Data)
-	  }
-	  
-	  Data=RunPCA(Data,npcs=100)
-	
-	  Data=RunHarmony(Data,assay.use = DefaultAssay(Data), group.by.vars = "sample",max.iter.harmony = 10000, max.iter.cluster = 10000)
-	
-	  ElbowpotData=data.frame(stdev=Data@reductions[[ifelse("harmony"%in%names(Data@reductions),yes="harmony",no="pca")]]@stdev,PCs=seq(1,length(Data@reductions[[ifelse("harmony"%in%names(Data@reductions),yes="harmony",no="pca")]]@stdev)))
-	
-	  pc.changes=diff(diff(smooth(Data@reductions$harmony@stdev)))
-	  pc.changes=abs(pc.changes)
-	  pc.changes=which(pc.changes>=mean(pc.changes))
-	
-	  Data=RunTSNE(Data,dims = 1:ifelse(params$npcs==0,yes=max(pc.changes)+1,no=params$npcs), reduction = ifelse("harmony"%in%names(Data@reductions), yes="harmony",no="pca"))
-	  Data=RunUMAP(Data,dims = 1:ifelse(params$npcs==0,yes=max(pc.changes)+1,no=params$npcs), reduction = ifelse("harmony"%in%names(Data@reductions), yes="harmony", no="pca"))
-	  Data=FindNeighbors(Data,dims = 1:(max(pc.changes)+2), reduction = ifelse("harmony"%in%names(Data@reductions), yes="harmony", no="pca"))
 	}
+	
+	Data=RunPCA(Data,npcs=params$npcs)
+	ElbowpotData=data.frame(stdev=Data@reductions[["pca"]]@stdev,PCs=seq(1,length(Data@reductions[["pca"]]@stdev)))
+	pc.changes=diff(diff(smooth(Data@reductions[["pca"]]@stdev)))
+	pc.changes=abs(pc.changes)
+	pc.changes=which(pc.changes>=mean(pc.changes))
+	
+	Data=RunTSNE(Data, check_duplicates = FALSE, dims = 1:(max(pc.changes)+2), reduction = "pca")
+	Data=RunUMAP(Data,dims = 1:(max(pc.changes)+2), reduction = "pca")
+	
+	Data=FindNeighbors(Data,dims = 1:(max(pc.changes)+2), reduction ="pca")
 	```'''))
 
 def quality_control():
@@ -204,7 +201,7 @@ def dimensionality_reduction():
 	if (length(unique(Data$sample))==1){
 	  DimPlot(Data,reduction = "tsne")+NoLegend()
 	} else {
-	  DimPlot(Data,reduction = "tsne",group.by="sample")+NoLegend()
+	  DimPlot(Data,reduction = "tsne",group.by="sample") + theme(legend.text=element_text(size=7))
 	}
 	```
 	
@@ -226,7 +223,7 @@ def dimensionality_reduction():
 	if (length(unique(Data$sample))==1){
 	  DimPlot(Data,reduction = "umap")+NoLegend()
 	} else {
-	  DimPlot(Data,reduction = "umap",group.by="sample")+NoLegend()
+	  DimPlot(Data,reduction = "umap",group.by="sample") + theme(legend.text=element_text(size=7))
 	}
 	```
 	
@@ -240,13 +237,28 @@ def dimensionality_reduction():
 	}
 	```'''))
 
-def clustering():
+def clustering(featured_genes):
 	
+	if not featured_genes is None:
+		featured_genes_block_umap = dedent(
+		'''
+
+		cat('### Featured Genes\\n')
+		FeaturePlot(Data, reduction='umap', features=params$featured_genes)''')
+		featured_genes_block_tsne = dedent(
+		'''
+
+		cat('### Featured Genes\\n')
+		FeaturePlot(Data, reduction='tsne', features=params$featured_genes)''')
+	else:
+		featured_genes_block_umap = ''
+		featured_genes_block_tsne = ''
+
 	return(dedent(
 	'''
-	# Clustering Visualization {.tabset .tabset-pills}
+	# Clustering Visualization {{.tabset .tabset-pills}}
 	
-	```{r clustering, results=FALSE}
+	```{{r clustering, results=FALSE}}
 	# Parameter for Find Cluster algorithm, fix resolutions
 	Data=FindClusters(Data,algorithm = 2,resolution = seq(2.0,0.1,-0.1))
 	
@@ -264,23 +276,57 @@ def clustering():
 	saveRDS(Data,"subclustered_results.rds")
 	```
 	
-	## tSNE
+	## tSNE {{.tabset}}
 	
-	```{r tSNE_color_by_cluster}
-	if (length(unique(Data$sample))==1){
-	  DimPlot(Data,reduction = "tsne")
-	} else {
-	  DimPlot(Data,reduction = "tsne",split.by="sample",ncol=2)
-	}
+	```{{r tSNE_cluster, results='asis'}}
+	
+	if (length(unique(Data$sample))>=1) {{
+	  cat("### Full\\n")
+	}}
+	
+	DimPlot(Data, reduction = "tsne")
+	
+	if (length(unique(Data$sample))>=1) {{
+	  cat("### Split by Sample\\n")
+	  DimPlot(Data, reduction="tsne", split.by="sample", ncol=2)
+	}}{}
 	```
 	
-	## UMAP
+	## UMAP {{.tabset}}
 	
-	```{r UMAP_color_by_cluster}
-	if (length(unique(Data$sample))==1){
-	  DimPlot(Data,reduction = "umap")
-	} else {
-	  DimPlot(Data,reduction = "umap",split.by="sample",ncol=2)
+	```{{r UMAP_cluster, results='asis'}}
+	
+	if (length(unique(Data$sample))>=1) {{
+	  cat("### Full\\n")
+	}}
+	
+	DimPlot(Data, reduction="umap")
+	
+	if (length(unique(Data$sample))>=1) {{
+	  cat("### Split by Sample\\n")
+	  DimPlot(Data, reduction="umap", split.by="sample", ncol=2)
+	}}{}
+	```''')).format(featured_genes_block_tsne, featured_genes_block_umap)
+
+def find_markers():
+
+	return(dedent(
+	'''
+	# Cluster Markers {.tabset .tabset-dropdown}
+
+	```{r, find_cluster_markers, message=FALSE, results='asis'}
+	Data = NormalizeData(Data,assay = "RNA")
+	cluster_markers = FindAllMarkers(Data, only.pos = params$only_positive_deg, assay = "RNA") %>% tibble::rownames_to_column("Markers") %>% select(-Markers) %>% relocate("gene")
+	all_clusters = unique(cluster_markers$cluster)
+
+	cluster_markers %>% mutate(cluster=as.numeric(as.character(cluster))) %>% mutate(significant = p_val_adj < .05) %>% arrange(-abs(avg_log2FC)) %>% arrange(-significant) %>% arrange(cluster) %>% select(-significant) %>% write.table( file="cluster_markers.tsv", quote = FALSE, row.names = FALSE, sep='\\t')
+
+	for (i in all_clusters[order(all_clusters)]) {
+	  cat(paste0("## Cluster ", i, "\\n"))
+	  cat(paste0("The top 20 most significant markers for cluster ", i, ". See cluster_markers.tsv for complete list."))
+	  print(
+	    kable(cluster_markers %>% filter(cluster==i) %>% slice_head(n=20), digits=1000)
+	  )
 	}
 	```'''))
 
@@ -313,11 +359,16 @@ def parseArguments():
 	
 	input_args = parser.add_argument_group('Input')
 	input_args.add_argument('-i', '--input-rds', required=True, help='Name of input RDS', metavar='', dest='input_rds')
-	input_args.add_argument('-b', '--batch-value', required=True, help='Batch value', metavar='', dest='batch_value')
-	input_args.add_argument('-c', '--column-name', required=True, help='Column name', metavar='', dest='column_name')
-	input_args.add_argument('-f', '--filter-value', required=True, help='Filter value', metavar='', dest='filter_value')
-	input_args.add_argument('-n', '--norm-method', required=True, help='Normalization method', metavar='', dest='norm_method')
+	input_args.add_argument('-c', '--column-names', required=True, nargs='+', help='Column names', metavar='', dest='column_names')
+	input_args.add_argument('-f', '--filter-values', required=True, nargs='+', help='Filter values', metavar='', dest='filter_values')
+	input_args.add_argument('-m', '--norm-method', required=True, help='Normalization method', metavar='', dest='norm_method')
 	input_args.add_argument('-p', '--num-pc', required=True, help='Number of PCs', metavar='', dest='num_pc')
+	input_args.add_argument('-g', '--featured-genes', nargs='+', help='Featured genes', metavar='', dest='featured_genes')
+	input_args.add_argument('-n', '--rerun-normalization', action='store_true', help='Rerun normalization', dest='rerun_normalization')
+	input_args.add_argument('-v', '--rerun-variable-features', action='store_true', help='Rerun find variable features', dest='rerun_variable_features')
+	input_args.add_argument('-s', '--rerun-scale-data', action='store_true', help='Rerun normalization', dest='rerun_scale_data')
+	input_args.add_argument('-o', '--only-positive-deg', action='store_true', help='Only include positive log2FC for cluster markers', dest='only_positive_deg')
+
 	return parser.parse_args()
 
 if __name__ == "__main__":

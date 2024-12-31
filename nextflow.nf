@@ -18,28 +18,46 @@ if ($HOSTNAME == "default"){
 process subset_seurat_object {
 
 publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /subclustered_results.rds$/) "subsetted_rds/$filename"}
-publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /(.*.html|.*.Rmd)$/) "subclustering_report/$filename"}
+publishDir params.outdir, mode: 'copy', saveAs: {filename -> if (filename =~ /(.*.html|.*.Rmd|inputs|.*.tsv)$/) "subclustering_report/$filename"}
 input:
  path input_seurat_object
 
 output:
  path "subclustered_results.rds"  ,emit:g_7_rdsFile00_g_10 
- path "{*.html,*.Rmd}"  ,emit:g_7_outputHTML11 
+ path "{*.html,*.Rmd,inputs,*.tsv}"  ,emit:g_7_outputHTML11 
 
 container 'quay.io/viascientific/subset-seurat:1.0.0'
 
 script:
 
-batch_value = params.subset_seurat_object.batch_value
-filter_column = params.subset_seurat_object.filter_column
-filter_value = params.subset_seurat_object.filter_value
+rerun_normalization = params.subset_seurat_object.rerun_normalization
 normMethod = params.subset_seurat_object.normMethod
+rerun_variable_features = params.subset_seurat_object.rerun_variable_features
+rerun_scale_data = params.subset_seurat_object.rerun_scale_data
 num_pc = params.subset_seurat_object.num_pc
+only_positive_deg = params.subset_seurat_object.only_positive_deg
+featured_genes = params.subset_seurat_object.featured_genes
 
-//* @style @multicolumn:{batch_value, filter_column, filter_value},{normMethod,num_pc}
+metadata_filter_column = params.subset_seurat_object.metadata_filter_column
+metadata_filter_value = params.subset_seurat_object.metadata_filter_value
+
+featured_genes = featured_genes.replaceAll("\n", " ").replaceAll(',', ' ')
+featured_genes_arg = featured_genes.equals('') ? '' : '--featured-genes ' + featured_genes
+
+//* @style @condition:{rerun_normalization="true", normMethod},{rerun_normalization="false"}, @multicolumn:{rerun_normalization, normMethod, rerun_variable_features, rerun_scale_data},{num_pc, only_positive_deg}  @spreadsheet:{metadata_filter_column,metadata_filter_value}
+
+filter_column = metadata_filter_column.join(' ')
+filter_value = metadata_filter_value.join(' ')
+
+rerun_normalization_arg =  rerun_normalization == 'true' ? '--rerun-normalization' : ''
+rerun_variable_features_arg =  rerun_variable_features == 'true' ? '--rerun-variable-features' : ''
+rerun_scale_data_arg =  rerun_scale_data == 'true' ? '--rerun-scale-data' : ''
+only_positive_deg_arg =  only_positive_deg == 'true' ? '--only-positive-deg' : ''
 
 """
-build_subcluster_report.py --input-rds ${input_seurat_object} --batch-value ${batch_value} --column-name ${filter_column} --filter-value ${filter_value} --norm-method ${normMethod} --num-pc ${num_pc}
+mkdir inputs
+cp $input_seurat_object inputs
+build_subcluster_report.py --input-rds inputs/${input_seurat_object} --column-name ${filter_column} --filter-value ${filter_value} --norm-method ${normMethod} --num-pc ${num_pc} ${featured_genes_arg} ${rerun_normalization_arg} ${rerun_variable_features_arg} ${rerun_scale_data_arg} ${only_positive_deg_arg} 
 """
 
 }
