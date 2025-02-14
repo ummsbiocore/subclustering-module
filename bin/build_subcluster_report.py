@@ -87,9 +87,12 @@ def print_libraries():
 
 def load_data():
 	
+	pre_filters = ' '.join(args.filter_values).replace(',', ' ').split(" ")
+	cleaned_filters = [i for i in pre_filters if i != '']
+
 	filters = []
 	for i, column in enumerate(args.column_names):
-		filters.append('%s %%in%% c(%s)' % (column, ','.join("'%s'" % (i) for i in args.filter_values[i].split(','))))
+		filters.append('%s %%in%% c(%s)' % (column, ','.join("'%s'" % (i) for i in cleaned_filters)))
 
 	final_filter = ' & '.join(filters)
 
