@@ -26,7 +26,7 @@ output:
  path "subclustered_results.rds"  ,emit:g_7_rdsFile00_g_10 
  path "{*.html,*.Rmd,inputs,*.tsv}"  ,emit:g_7_outputHTML11 
 
-container 'quay.io/viascientific/subset-seurat:1.0.0'
+container 'quay.io/ummsbiocore/subset-seurat:1.0.0'
 
 script:
 
